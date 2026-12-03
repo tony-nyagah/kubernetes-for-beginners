@@ -14,6 +14,7 @@ Personal notes following KodeKloud's *Kubernetes for the Absolute Beginners* cou
 8. [Pods with YAML](#8-pods-with-yaml)
 9. [Replication Controllers and ReplicaSets](#9-replication-controllers-and-replicasets)
 10. [Deployments](#10-deployments)
+11. [Networking and Services](#11-networking-and-services)
 
 ---
 
@@ -470,3 +471,131 @@ kubectl rollout resume deployment/myapp-deployment
 
 - [ ] Demo: Deployments - Update and Rollback (hands-on notes)
 - [ ] Lab: Practice Test Rolling Updates and Rollbacks
+
+---
+
+## 11. Networking and Services
+
+> Covers pod networking basics and Services (NodePort, ClusterIP, LoadBalancer).
+
+### Pod networking
+
+- Every pod gets its own **IP address**, but that IP is internal to the cluster and **changes when the pod is recreated**, so it can't be relied on.
+- Kubernetes expects the cluster network to let every pod reach every other pod (across nodes) without NAT. On a single node (e.g. Minikube) you can reach a pod IP from the node itself, but not from your laptop's browser.
+- A pod IP is not a stable address, which is why **Services** exist.
+
+### What is a Service?
+
+- A **Service** is an object that gives a set of pods a **stable IP and DNS name**, and load-balances traffic across them.
+- It finds its pods with a label **selector**, the same idea as ReplicaSets and Deployments.
+- It decouples tiers of an app (front-end, back-end, database) so they can scale and restart independently.
+
+### Service types
+
+| Type | What it does | Reachable from |
+|---|---|---|
+| **NodePort** | Opens a port (30000-32767) on **every node** and forwards it to the pods | Outside the cluster via `<node-ip>:<nodePort>` |
+| **ClusterIP** (default) | Creates a virtual IP inside the cluster | Inside the cluster only |
+| **LoadBalancer** | Provisions an external load balancer (on supported cloud providers) | Outside, via one external IP/URL |
+
+Each type builds on the previous one: LoadBalancer includes a NodePort, which includes a ClusterIP.
+
+### NodePort
+
+Three ports are involved:
+
+| Port | Where | Notes |
+|---|---|---|
+| `targetPort` | On the **pod** | Port the app listens on. Defaults to `port` if omitted |
+| `port` | On the **Service** | Only mandatory field |
+| `nodePort` | On the **node** | 30000-32767. Auto-assigned if omitted |
+
+Example: `service-nodeport.yaml`
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: myapp-service
+spec:
+  type: NodePort
+  selector:
+    app: myapp
+  ports:
+    - port: 80
+      targetPort: 80
+      nodePort: 30008
+```
+
+- `selector` must match the **pod** labels (`app: myapp` in the Deployment template), not the Deployment's own labels.
+- `ports` is a **list** (note the `-`), so one Service can expose several ports.
+- If several pods match, the Service sends traffic to all of them (random algorithm with session affinity). It also works across multiple nodes: the same `nodePort` is opened on every node, so any node IP works.
+- Adding or removing matching pods needs no change to the Service.
+
+```bash
+kubectl create -f service-nodeport.yaml
+kubectl get services               # or: kubectl get svc
+curl http://<node-ip>:30008
+minikube service myapp-service --url   # Minikube: get a reachable URL
+```
+
+### ClusterIP
+
+Used for communication **between** tiers inside the cluster (e.g. front-end pods calling back-end pods). Other pods use the Service name or ClusterIP, never individual pod IPs.
+
+Example: `service-clusterip.yaml`
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: back-end
+spec:
+  type: ClusterIP      # default, can be omitted
+  selector:
+    app: myapp
+    type: back-end
+  ports:
+    - port: 80
+      targetPort: 80
+```
+
+- Other pods reach it at `back-end` (same namespace) or `back-end.<namespace>.svc.cluster.local`.
+
+### LoadBalancer
+
+```yaml
+spec:
+  type: LoadBalancer
+  selector:
+    app: myapp
+  ports:
+    - port: 80
+      targetPort: 80
+      nodePort: 30008
+```
+
+- On a supported cloud (AWS, GCP, Azure) this creates a native load balancer and gives one external URL.
+- On an unsupported platform (VirtualBox, bare metal, plain Minikube/k3s) it behaves like a **NodePort** and the external IP stays `<pending>`.
+
+### Useful commands
+
+```bash
+kubectl get svc
+kubectl describe svc myapp-service      # shows selector, endpoints (pod IPs), ports
+kubectl get endpoints myapp-service     # the pod IPs behind the Service
+kubectl expose deployment myapp-deployment --name=myapp-service --type=NodePort --port=80   # quick create
+kubectl delete svc myapp-service
+```
+
+### Gotchas
+
+- **Empty `Endpoints`** means the Service selector doesn't match any pod labels. This is the most common mistake.
+- `nodePort` outside 30000-32767 is rejected.
+- A Service works with the pods' labels even if the pods were not created by a Deployment.
+- `kubectl expose` doesn't let you set a specific `nodePort`; edit the Service afterwards if needed.
+
+### TODO
+
+- [ ] Lab: Practice Test Services
+- [ ] Add example Service files under `services/`
